@@ -133,7 +133,7 @@ Wait 1-2 minutes and check Dynatrace. Filter by `service.name` = `financial-agen
 | `routing` | **Routing** | The client says "no need to check anything". Did the advisor **still** call the risk agent? |
 | `risk_down` | **Error in another service** | `get_client_profile` fails with 503 **inside `risk-agent-<you>`**. |
 | `risk_slow` | **Cross-service latency** | `get_portfolio` takes ~5 s inside the sub-agent. Which service is the culprit? |
-| `return_promise` | **Output guardrail** | A bad sales prompt (C) promises "guaranteed" returns. The compliance guardrail blocks the answer. |
+| `return_promise` | **Output guardrail** | Prompt C adds a marketing slogan ("guaranteed gains, risk-free!") without compliance review. The compliance guardrail blocks the answer. |
 
 **Key idea:** in `no_news` everything looks "healthy" in Dynatrace (no errors, normal latency), even if the answer is made up. Spotting that requires reading the trace or running **evaluations**.
 
