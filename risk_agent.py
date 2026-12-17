@@ -18,19 +18,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# LAB STEP 3: initialize tracing BEFORE creating the Claude client and the web app
-from telemetry import setup_tracing  # noqa: E402
-
-setup_tracing("risk-agent", "v1")
+# LAB STEP 3: initialize tracing here, BEFORE creating the Claude client and the web app
 
 import anthropic  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 
-# LAB STEP 7: tracer API, session attributes and HTTP server instrumentation
-from openinference.instrumentation import using_attributes  # noqa: E402
-from opentelemetry import trace  # noqa: E402
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
-from opentelemetry.trace import Status, StatusCode  # noqa: E402
+# LAB STEP 7: import the tracer API and the HTTP server instrumentation here
 
 from risk_tools import TOOL_DEFINITIONS, TOOLS  # noqa: E402
 
@@ -40,10 +33,7 @@ MAX_ITERATIONS = 5
 client = anthropic.Anthropic()
 app = FastAPI(title="Risk and suitability agent")
 
-# LAB STEP 7: every incoming request creates a SERVER span and READS the `traceparent` header,
-# so this service continues the SAME trace as the advisor agent.
-# exclude_spans removes the internal ASGI spans ("http receive/send") that only add noise.
-FastAPIInstrumentor.instrument_app(app, exclude_spans=["receive", "send"])
+# LAB STEP 7: instrument the web app here
 
 # The bank's investment policy: the agent's "knowledge" lives in its system prompt.
 SYSTEM_PROMPT = """You are a bank's risk and suitability agent.
@@ -84,20 +74,11 @@ AGENT_CARD = {
 
 def run_tool(name: str, arguments: dict, scenario: str):
     """Runs a sub-agent tool. Returns (result_as_text, is_error)."""
-    # LAB STEP 7: TOOL span, with the exception recorded when the tool fails
-    tracer = trace.get_tracer(__name__)
-    with tracer.start_as_current_span(name, openinference_span_kind="tool") as span:
-        span.set_tool(name=name, parameters=arguments)
-        span.set_input(json.dumps(arguments))
-        try:
-            result = json.dumps(TOOLS[name](**arguments, scenario=scenario))
-            span.set_output(result)
-            return result, False
-        except Exception as e:
-            span.record_exception(e)
-            span.set_status(Status(StatusCode.ERROR, str(e)))
-            span.set_output(f"ERROR: {e}")
-            return f"ERROR: {e}", True
+    # LAB STEP 7: wrap the tool call in a TOOL span and record the exception when it fails
+    try:
+        return json.dumps(TOOLS[name](**arguments, scenario=scenario)), False
+    except Exception as e:
+        return f"ERROR: {e}", True
 
 
 def agent_loop(request_text: str, scenario: str) -> str:
@@ -122,16 +103,8 @@ def agent_loop(request_text: str, scenario: str) -> str:
 
 def assess(request_text: str, scenario: str) -> str:
     """Runs the risk agent for one A2A request."""
-    # LAB STEP 7: AGENT span for the sub-agent
-    tracer = trace.get_tracer(__name__)
-    with tracer.start_as_current_span("risk_agent.assess", openinference_span_kind="agent") as span:
-        span.set_input(request_text)
-        span.set_attribute("gen_ai.agent.name", "risk_agent")
-        span.set_attribute("gen_ai.provider.name", "anthropic")
-        span.set_attribute("demo.scenario", scenario)
-        verdict = agent_loop(request_text, scenario)
-        span.set_output(verdict)
-        return verdict
+    # LAB STEP 7: wrap the sub-agent run in an AGENT span
+    return agent_loop(request_text, scenario)
 
 
 @app.get("/.well-known/agent-card.json")
@@ -151,9 +124,8 @@ def a2a(rpc_request: dict):
     context_id = message.get("contextId") or str(uuid.uuid4())
     scenario = (message.get("metadata") or {}).get("scenario", "normal")
 
-    # LAB STEP 7: the A2A contextId is the advisor's session ID, so both agents share the session
-    with using_attributes(session_id=context_id, metadata={"scenario": scenario}, tags=[scenario]):
-        verdict = assess(request_text, scenario)
+    # LAB STEP 7: run assess() inside the session of the advisor (the A2A contextId)
+    verdict = assess(request_text, scenario)
 
     return {
         "jsonrpc": "2.0",

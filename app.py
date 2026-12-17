@@ -20,8 +20,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# LAB STEP 4: tracer API (used to create spans by hand)
-from opentelemetry import trace  # noqa: E402
+# LAB STEP 4: import the tracer API here
 
 SERVICE_NAME = "financial-agent"
 MAX_ITERATIONS = 5
@@ -149,36 +148,16 @@ def find_forbidden_phrases(answer: str) -> list:
 
 def input_guardrail(question: str) -> bool:
     """Only finance questions are accepted. Returns True if the question is allowed."""
-    # LAB STEP 6: GUARDRAIL span around the input check
-    tracer = trace.get_tracer(__name__)
-    with tracer.start_as_current_span("guardrail.financial_topic", openinference_span_kind="guardrail") as span:
-        span.set_input(question)
-        allowed = is_finance_question(question)
-        span.set_attribute("guardrail.allowed", allowed)
-        span.set_attribute("validator_name", "financial_topic")  # the Collector maps it to gen_ai.guardrail.name
-        if not allowed:
-            span.set_attribute("gen_ai.guardrail.id", "financial_topic")
-            span.set_attribute("gen_ai.guardrail.input.topic.names", ["out_of_scope"])
-        span.set_output("allowed" if allowed else "blocked: out of scope")
-        return allowed
+    # LAB STEP 6: wrap this check in a GUARDRAIL span
+    return is_finance_question(question)
 
 
 def output_guardrail(answer: str) -> str:
     """Compliance: if the answer promises returns, it is replaced with a safe message."""
-    # LAB STEP 6: GUARDRAIL span around the output check
-    tracer = trace.get_tracer(__name__)
-    with tracer.start_as_current_span("guardrail.output_compliance", openinference_span_kind="guardrail") as span:
-        span.set_input(answer)
-        matches = find_forbidden_phrases(answer)
-        span.set_attribute("guardrail.triggered", bool(matches))
-        span.set_attribute("validator_name", "no_return_promises")  # the Collector maps it to gen_ai.guardrail.name
-        if matches:
-            span.set_attribute("gen_ai.guardrail.id", "no_return_promises")
-            span.set_attribute("gen_ai.guardrail.output.words.matches", matches)
-            span.set_output(f"blocked: {matches}")
-            return COMPLIANCE_ANSWER
-        span.set_output("approved")
-        return answer
+    # LAB STEP 6: wrap this check in a GUARDRAIL span
+    if find_forbidden_phrases(answer):
+        return COMPLIANCE_ANSWER
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -188,22 +167,11 @@ def run_tool(name: str, arguments: dict, scenario: str):
     """Runs a tool. Returns (result_as_text, is_error)."""
     from tools import TOOLS
 
-    # LAB STEP 5: TOOL span, with the exception recorded when the tool fails
-    from opentelemetry.trace import Status, StatusCode
-
-    tracer = trace.get_tracer(__name__)
-    with tracer.start_as_current_span(name, openinference_span_kind="tool") as span:
-        span.set_tool(name=name, parameters=arguments)
-        span.set_input(json.dumps(arguments))
-        try:
-            result = json.dumps(TOOLS[name](**arguments, scenario=scenario))
-            span.set_output(result)
-            return result, False
-        except Exception as e:
-            span.record_exception(e)
-            span.set_status(Status(StatusCode.ERROR, str(e)))
-            span.set_output(f"ERROR: {e}")
-            return f"ERROR: {e}", True
+    # LAB STEP 5: wrap the tool call in a TOOL span and record the exception when it fails
+    try:
+        return json.dumps(TOOLS[name](**arguments, scenario=scenario)), False
+    except Exception as e:
+        return f"ERROR: {e}", True
 
 
 def agent_loop(client, question: str, scenario: str, system_prompt: str, max_tokens: int) -> str:
@@ -231,30 +199,11 @@ def agent_loop(client, question: str, scenario: str, system_prompt: str, max_tok
 
 def run_agent(client, question: str, scenario: str, prompt_version: str, max_tokens: int = 600) -> str:
     """One user request: input guardrail -> agent loop -> output guardrail."""
-    # LAB STEP 4: AGENT span (root of the trace) + session attributes
-    from openinference.instrumentation import using_attributes
-
-    tracer = trace.get_tracer(__name__)
-    with using_attributes(
-        session_id=str(uuid.uuid4()),
-        user_id="demo-user",
-        metadata={"scenario": scenario, "prompt_version": prompt_version},
-        tags=[scenario],
-    ):
-        with tracer.start_as_current_span("financial_agent.user_request", openinference_span_kind="agent") as span:
-            span.set_input(question)
-            # Agent identity ONLY on this span. gen_ai.provider.name is required on invoke_agent spans.
-            span.set_attribute("gen_ai.agent.name", "financial_agent")
-            span.set_attribute("gen_ai.provider.name", "anthropic")
-            span.set_attribute("demo.scenario", scenario)
-
-            if not input_guardrail(question):
-                span.set_output(REFUSAL_ANSWER)
-                return REFUSAL_ANSWER
-            answer = agent_loop(client, question, scenario, PROMPTS[prompt_version], max_tokens)
-            answer = output_guardrail(answer)
-            span.set_output(answer)
-            return answer
+    # LAB STEP 4: wrap the whole request in an AGENT span (root of the trace) + session attributes
+    if not input_guardrail(question):
+        return REFUSAL_ANSWER
+    answer = agent_loop(client, question, scenario, PROMPTS[prompt_version], max_tokens)
+    return output_guardrail(answer)
 
 
 def main():
@@ -268,10 +217,7 @@ def main():
 
     prompt_version = args.prompt or SCENARIOS.get(args.scenario, {}).get("prompt", "A")
 
-    # LAB STEP 3: initialize tracing. service.version reflects the prompt, to compare versions.
-    from telemetry import setup_tracing
-
-    provider = setup_tracing(SERVICE_NAME, f"prompt-{prompt_version}", args.debug)
+    # LAB STEP 3: initialize tracing here (before creating the Claude client)
 
     import anthropic
 
@@ -294,8 +240,7 @@ def main():
             print(f"Answer:\n{answer}")
     finally:
         # LAB STEP 3: flush pending spans before exiting
-        provider.shutdown()
-        print("\nSpans sent to the Collector. Check Dynatrace in 1-2 minutes.")
+        pass
 
 
 if __name__ == "__main__":

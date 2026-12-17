@@ -99,8 +99,7 @@ def assess_suitability(client_id: str, symbol: str, scenario: str) -> dict:
     the `traceparent` header, which is why the trace continues inside the other service.
     No change is needed here for that.
     """
-    # LAB STEP 7: reuse the conversation's session ID as the A2A contextId
-    from opentelemetry.context import get_value
+    # LAB STEP 7: share the conversation's session with the risk agent (see the contextId below)
 
     rpc_request = {
         "jsonrpc": "2.0",
@@ -110,8 +109,8 @@ def assess_suitability(client_id: str, symbol: str, scenario: str) -> dict:
             "message": {
                 "role": "user",
                 "messageId": str(uuid.uuid4()),
-                # A2A contextId = session.id of the conversation (same session in both agents).
-                "contextId": get_value("session.id") or str(uuid.uuid4()),
+                # LAB STEP 7: use the conversation's session ID here
+                "contextId": str(uuid.uuid4()),
                 "parts": [{"kind": "text", "text": f"Assess whether it is suitable for client {client_id} to buy {symbol}."}],
                 "metadata": {"scenario": scenario},
             }
