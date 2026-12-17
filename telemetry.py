@@ -5,7 +5,9 @@ This file is the "instrumentation": it runs ONCE when each service starts, and f
   - every outgoing HTTP call made with `requests` creates a CLIENT span and carries the
     trace context (`traceparent` header) to the other agent, so the trace is not broken.
 """
+import getpass
 import os
+import re
 
 # Ask OpenInference to also emit the standard gen_ai.* attributes
 # understood by the Dynatrace AI Observability app.
@@ -24,13 +26,22 @@ from opentelemetry.sdk.trace.export import (  # noqa: E402
 )
 
 
-def setup_tracing(service_name: str, service_version: str, debug: bool = False) -> TracerProvider:
+def participant_id() -> str:
+    """Who is running this lab. In GitHub Codespaces, GITHUB_USER is set automatically."""
+    raw = os.getenv("LAB_PARTICIPANT") or os.getenv("GITHUB_USER") or getpass.getuser()
+    return re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-") or "anonymous"
+
+
+def setup_tracing(service_base_name: str, service_version: str, debug: bool = False) -> TracerProvider:
+    # Every participant reports to the same tenant: the suffix makes each service easy to find.
+    service_name = f"{service_base_name}-{participant_id()}"
     resource = Resource.create(
         {
             "service.name": service_name,
             # Lets you compare versions (for example prompt A vs. B) in Dynatrace.
             "service.version": service_version,
-            "deployment.environment": "demo",
+            "deployment.environment": "lab",
+            "lab.participant": participant_id(),
         }
     )
     provider = TracerProvider(resource=resource)
@@ -47,7 +58,9 @@ def setup_tracing(service_name: str, service_version: str, debug: bool = False) 
     # with the prompt, response, model and tokens.
     AnthropicInstrumentor().instrument(tracer_provider=provider)
 
-    # Outgoing HTTP calls (A2A to the other agent): CLIENT span + propagation
-    # of the trace context in the `traceparent` header.
+    # LAB STEP 7: outgoing HTTP calls (A2A to the other agent) create a CLIENT span and
+    # propagate the trace context in the `traceparent` header.
     RequestsInstrumentor().instrument(tracer_provider=provider)
+
+    print(f"[telemetry] Tracing enabled for service '{service_name}'")
     return provider

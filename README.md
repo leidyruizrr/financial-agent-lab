@@ -1,6 +1,13 @@
-# Financial advisor agent: AI Observability demo with Dynatrace
+# Financial advisor agent: AI Observability lab with Dynatrace
 
-A small but realistic **multi-agent** application built with Claude, instrumented with **OpenTelemetry + OpenInference**, and sending traces and metrics to Dynatrace through an **OTel Collector**.
+A small but realistic **multi-agent** application built with Claude, used as a **hands-on lab**: participants instrument it with **OpenTelemetry + OpenInference** and send traces and metrics to Dynatrace through an **OTel Collector**.
+
+> **Participants: open [LAB.md](LAB.md) and follow it step by step.**
+
+| Branch | Content |
+|---|---|
+| `main` | The app **works but is not instrumented**. This is where the lab starts. |
+| `solution` | The app **fully instrumented** (the end result of the lab). |
 
 - **Advisor agent** (supervisor, `app.py`) answers client questions about stocks. It uses two local tools, `get_stock_price` and `get_news`, and **delegates** suitability checks to another agent.
 - **Risk agent** (sub-agent, `risk_agent.py`) is a separate service exposed through the **A2A (Agent-to-Agent)** protocol. It checks whether a purchase is **suitable** for the client's risk profile and portfolio, which is the kind of check banks run before recommending an investment.
@@ -13,7 +20,7 @@ All data is **fixed (mocks)**, so every run is reproducible and you only pay for
 You (terminal)           │                                                  │
   │                      │                                                  │
   ▼                      │                                                  │
-app.py  (financial-agent-demo)                       risk_agent.py  (risk-agent-demo, :8001)
+app.py  (financial-agent-<you>)                      risk_agent.py  (risk-agent-<you>, :8001)
   ├─ input guardrail                                   ├─ LLM (Claude)
   ├─ LLM (Claude)                                      ├─ get_client_profile
   ├─ get_stock_price / get_news                        └─ get_portfolio
@@ -27,11 +34,34 @@ app.py  (financial-agent-demo)                       risk_agent.py  (risk-agent-
                           Dynatrace
 ```
 
-See **[FLOW.md](FLOW.md)** for a file-by-file walkthrough of the code with line numbers.
+See **[FLOW.md](FLOW.md)** for a file-by-file walkthrough of the instrumented code (`solution` branch) with line numbers.
 
 ---
 
-## 1. Requirements
+## For the facilitator: preparing the lab
+
+1. **Create the GitHub repository** (in an organization where Codespaces is enabled) and push **both** branches:
+   ```bash
+   git remote add origin <repo-url>
+   git push -u origin main solution
+   ```
+2. **Add the Codespaces secrets** so every participant gets them automatically: repository **Settings** → **Secrets and variables** → **Codespaces** → *New repository secret*:
+
+   | Secret | Value |
+   |---|---|
+   | `ANTHROPIC_API_KEY` | Claude API key (shared, or ask each participant to set their own as a user secret) |
+   | `DT_ENDPOINT` | Tenant URL **without** `.apps` and `/api/v2/otlp` |
+   | `DT_API_TOKEN` | Token with `openTelemetryTrace.ingest` and `metrics.ingest` only |
+
+3. **Participants** open the repo → **Code** → **Codespaces** → *Create codespace on main*. The container installs Python, the app's dependencies and the `otelcol-contrib` binary (see [.devcontainer/](.devcontainer/)), then opens `LAB.md`.
+4. Each participant's services are named after their GitHub user (`GITHUB_USER`, set by Codespaces): `financial-agent-<user>` and `risk-agent-<user>`. Set `LAB_PARTICIPANT` to override it.
+5. **Cost:** with `claude-haiku-5-5`, the whole lab costs a few cents of Claude tokens per participant. With a shared key, many participants at once may hit the key's rate limits.
+
+---
+
+## Running it outside Codespaces
+
+### 1. Requirements
 
 | You need | For |
 |---|---|
@@ -53,7 +83,7 @@ Use the URL **without `.apps`** and **without `/api/v2/otlp`**:
 
 ---
 
-## 2. Setup
+### 2. Setup
 
 ```powershell
 python -m venv .venv
@@ -61,15 +91,15 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Copy `.env.example` to `.env` and fill in your values (no quotes).
+Copy `.env.example` to `.env` and fill in your values (no quotes). Then run `python check_setup.py`.
 
 ---
 
-## 3. Run it (3 terminals)
+### 3. Run it (3 terminals)
 
 ```powershell
 # Terminal 1: OTel Collector
-.\start-collector.ps1
+.\start-collector.ps1                                 # Linux/macOS/Codespaces: ./start-collector.sh
 
 # Terminal 2: risk agent (A2A sub-agent)
 python risk_agent.py
@@ -82,11 +112,11 @@ python app.py --scenario no_news --prompt B           # prompt experiment
 python app.py --scenario normal --debug               # also print spans to the console
 ```
 
-Wait 1-2 minutes and check Dynatrace. Filter by `service.name` = `financial-agent-demo` or `risk-agent-demo`.
+Wait 1-2 minutes and check Dynatrace. Filter by `service.name` = `financial-agent-<you>` or `risk-agent-<you>` (the app prints the exact name when it starts).
 
 ---
 
-## 4. Scenarios: one concept each
+## Scenarios: one concept each
 
 | Scenario | Concept | What to look for in the trace |
 |---|---|---|
@@ -101,7 +131,7 @@ Wait 1-2 minutes and check Dynatrace. Filter by `service.name` = `financial-agen
 | `advisory` | **Multi-agent / A2A** | One trace across **two services**. C-102 already holds 25% in technology (their limit), so the verdict is NOT SUITABLE. |
 | `advisory_suitable` | **Multi-agent / A2A** | C-205 is aggressive, 25% vs. a 60% limit: SUITABLE. |
 | `routing` | **Routing** | The client says "no need to check anything". Did the advisor **still** call the risk agent? |
-| `risk_down` | **Error in another service** | `get_client_profile` fails with 503 **inside `risk-agent-demo`**. |
+| `risk_down` | **Error in another service** | `get_client_profile` fails with 503 **inside `risk-agent-<you>`**. |
 | `risk_slow` | **Cross-service latency** | `get_portfolio` takes ~5 s inside the sub-agent. Which service is the culprit? |
 | `return_promise` | **Output guardrail** | A bad sales prompt (C) promises "guaranteed" returns. The compliance guardrail blocks the answer. |
 
@@ -118,7 +148,7 @@ Asset risk ratings (in the risk agent's system prompt): MSFT = medium, AAPL = me
 
 ---
 
-## 5. What to look at in Dynatrace
+## What to look at in Dynatrace
 
 | App | What you see |
 |---|---|
@@ -128,14 +158,14 @@ Asset risk ratings (in the risk agent's system prompt): MSFT = medium, AAPL = me
 
 ### Trace structure (`advisory`)
 ```
-financial_agent.user_request          (agent)       financial-agent-demo
+financial_agent.user_request          (agent)       financial-agent-<you>
 ├── guardrail.financial_topic         (guardrail)
 ├── messages.create                   (llm)         iteration 1: Claude asks for tools
 ├── get_stock_price                   (tool)
 ├── get_news                          (tool)
 ├── assess_suitability                (tool)
 │   └── POST                          (http client) A2A call, carries traceparent
-│       └── POST /a2a                 (http server) risk-agent-demo
+│       └── POST /a2a                 (http server) risk-agent-<you>
 │           └── risk_agent.assess     (agent)
 │               ├── messages.create   (llm)
 │               ├── get_client_profile(tool)
@@ -164,7 +194,7 @@ financial_agent.user_request          (agent)       financial-agent-demo
 
 ---
 
-## 6. File overview
+## File overview
 
 | File | Role |
 |---|---|
@@ -172,18 +202,21 @@ financial_agent.user_request          (agent)       financial-agent-demo
 | [tools.py](tools.py) | Advisor tools, including the A2A client call to the risk agent |
 | [risk_agent.py](risk_agent.py) | Risk agent: A2A server (FastAPI), investment policy, its own agent loop |
 | [risk_tools.py](risk_tools.py) | Risk agent tools: client profiles and portfolios |
-| [telemetry.py](telemetry.py) | Instrumentation shared by both agents |
+| `telemetry.py` | Instrumentation shared by both agents (participants create it in LAB step 3; see the `solution` branch) |
 | [otel-collector-config.yaml](otel-collector-config.yaml) | Collector pipelines: attribute cleanup, token/latency metrics, export to Dynatrace |
-| [start-collector.ps1](start-collector.ps1) | Starts the Collector with the credentials from `.env` |
+| [start-collector.sh](start-collector.sh) / [start-collector.ps1](start-collector.ps1) | Start the Collector with the credentials from Codespaces secrets or `.env` |
+| [check_setup.py](check_setup.py) | Checks secrets, Collector binary and running services |
+| [.devcontainer/](.devcontainer/) | Codespaces setup: Python, dependencies, Collector binary, VS Code extensions |
+| [LAB.md](LAB.md) | The step-by-step lab guide |
 
 ---
 
-## 7. DQL queries (Notebooks)
+## DQL queries (Notebooks)
 
 All spans from the demo:
 ```
 fetch spans
-| filter in(service.name, {"financial-agent-demo", "risk-agent-demo"})
+| filter in(service.name, {"financial-agent-<you>", "risk-agent-<you>"})
 | fields start_time, service.name, span.name, duration, gen_ai.operation.name, gen_ai.usage.input_tokens, gen_ai.usage.output_tokens
 | sort start_time desc
 ```
@@ -191,7 +224,7 @@ fetch spans
 LLM calls and tokens per user request (one row = one question):
 ```
 fetch spans
-| filter in(service.name, {"financial-agent-demo", "risk-agent-demo"}) and gen_ai.operation.name == "chat"
+| filter in(service.name, {"financial-agent-<you>", "risk-agent-<you>"}) and gen_ai.operation.name == "chat"
 | summarize llm_calls = count(),
             tokens_in = sum(gen_ai.usage.input_tokens),
             tokens_out = sum(gen_ai.usage.output_tokens),
@@ -201,7 +234,7 @@ fetch spans
 Tokens by prompt version:
 ```
 fetch spans
-| filter service.name == "financial-agent-demo" and gen_ai.operation.name == "chat"
+| filter service.name == "financial-agent-<you>" and gen_ai.operation.name == "chat"
 | summarize calls = count(), tokens_in = sum(gen_ai.usage.input_tokens),
             tokens_out = sum(gen_ai.usage.output_tokens), avg_latency = avg(duration),
             by: { service.version }
@@ -210,13 +243,13 @@ fetch spans
 Average latency per tool, across both agents:
 ```
 fetch spans
-| filter in(service.name, {"financial-agent-demo", "risk-agent-demo"}) and gen_ai.operation.name == "execute_tool"
+| filter in(service.name, {"financial-agent-<you>", "risk-agent-<you>"}) and gen_ai.operation.name == "execute_tool"
 | summarize calls = count(), avg_latency = avg(duration), by: { service.name, gen_ai.tool.name }
 ```
 
 ---
 
-## 8. Troubleshooting
+## Troubleshooting
 
 | Symptom | Fix |
 |---|---|

@@ -1,4 +1,4 @@
-"""Financial ADVISOR AGENT (supervisor) instrumented with OpenInference -> OTel Collector -> Dynatrace.
+"""Financial ADVISOR AGENT (supervisor).
 
 It uses local tools (prices, news) and delegates the suitability assessment to the
 RISK AGENT (risk_agent.py) via A2A. Before running advisory scenarios, start the
@@ -12,6 +12,7 @@ Usage:
 """
 import argparse
 import json
+import os
 import re
 import uuid
 
@@ -19,11 +20,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-import os  # noqa: E402
+# LAB STEP 4: tracer API (used to create spans by hand)
+from opentelemetry import trace  # noqa: E402
 
-from telemetry import setup_tracing  # noqa: E402
-
-SERVICE_NAME = "financial-agent-demo"
+SERVICE_NAME = "financial-agent"
+MAX_ITERATIONS = 5
 
 # ---------------------------------------------------------------------------
 # Prompts: A is the baseline; B adds the "do not guess" rule for the experiment.
@@ -107,11 +108,15 @@ SCENARIOS = {
     },
 }
 
+# ---------------------------------------------------------------------------
+# Guardrails (business logic)
+# ---------------------------------------------------------------------------
 FINANCE_WORDS = [
     "price", "stock", "share", "market", "news", "ticker", "report", "move", "moved", "rise",
     "buy", "invest", "investment", "portfolio", "client", "recommend", "should",
 ]
 TICKERS = {"msft", "aapl", "dt"}
+REFUSAL_ANSWER = "I can only help with questions about stocks and markets."
 
 # OUTPUT guardrail (compliance): an advisor can never promise returns.
 FORBIDDEN_PHRASES = [
@@ -124,46 +129,50 @@ COMPLIANCE_ANSWER = (
     "An advisor will review your case and contact you."
 )
 
-MAX_ITERATIONS = 5
+
+def is_finance_question(question: str) -> bool:
+    text = question.lower()
+    words = set(re.findall(r"[a-z0-9-]+", text))
+    return any(w in text for w in FINANCE_WORDS) or bool(words & TICKERS)
 
 
-def input_guardrail(tracer, question: str) -> bool:
-    """Simple rule: only finance questions are accepted."""
+def find_forbidden_phrases(answer: str) -> list:
+    text = answer.lower()
+    matches = []
+    for phrase in FORBIDDEN_PHRASES:
+        for m in re.finditer(re.escape(phrase), text):
+            if not text[max(0, m.start() - 7):m.start()].endswith(NEGATIONS):
+                matches.append(phrase)
+                break
+    return matches
+
+
+def input_guardrail(question: str) -> bool:
+    """Only finance questions are accepted. Returns True if the question is allowed."""
+    # LAB STEP 6: GUARDRAIL span around the input check
+    tracer = trace.get_tracer(__name__)
     with tracer.start_as_current_span("guardrail.financial_topic", openinference_span_kind="guardrail") as span:
         span.set_input(question)
-        text = question.lower()
-        words = set(re.findall(r"[a-z0-9-]+", text))
-        allowed = any(w in text for w in FINANCE_WORDS) or bool(words & TICKERS)
+        allowed = is_finance_question(question)
         span.set_attribute("guardrail.allowed", allowed)
         span.set_attribute("validator_name", "financial_topic")  # the Collector maps it to gen_ai.guardrail.name
         if not allowed:
-            # Attributes from the Dynatrace semantic dictionary (gen_ai.guardrail.*): only sent
-            # when the guardrail TRIGGERS.
             span.set_attribute("gen_ai.guardrail.id", "financial_topic")
             span.set_attribute("gen_ai.guardrail.input.topic.names", ["out_of_scope"])
         span.set_output("allowed" if allowed else "blocked: out of scope")
         return allowed
 
 
-def output_guardrail(tracer, answer: str) -> str:
-    """Compliance: checks the LLM's answer BEFORE it reaches the client.
-
-    If it promises returns, it is blocked and replaced with a safe message.
-    """
+def output_guardrail(answer: str) -> str:
+    """Compliance: if the answer promises returns, it is replaced with a safe message."""
+    # LAB STEP 6: GUARDRAIL span around the output check
+    tracer = trace.get_tracer(__name__)
     with tracer.start_as_current_span("guardrail.output_compliance", openinference_span_kind="guardrail") as span:
         span.set_input(answer)
-        text = answer.lower()
-        matches = []
-        for phrase in FORBIDDEN_PHRASES:
-            for m in re.finditer(re.escape(phrase), text):
-                if not text[max(0, m.start() - 7):m.start()].endswith(NEGATIONS):
-                    matches.append(phrase)
-                    break
-        triggered = bool(matches)
-        span.set_attribute("guardrail.triggered", triggered)
+        matches = find_forbidden_phrases(answer)
+        span.set_attribute("guardrail.triggered", bool(matches))
         span.set_attribute("validator_name", "no_return_promises")  # the Collector maps it to gen_ai.guardrail.name
-        if triggered:
-            # Attributes from the Dynatrace semantic dictionary (gen_ai.guardrail.*).
+        if matches:
             span.set_attribute("gen_ai.guardrail.id", "no_return_promises")
             span.set_attribute("gen_ai.guardrail.output.words.matches", matches)
             span.set_output(f"blocked: {matches}")
@@ -172,88 +181,79 @@ def output_guardrail(tracer, answer: str) -> str:
         return answer
 
 
-def run_tool(tracer, name: str, arguments: dict, scenario: str):
-    """Runs a tool inside its own TOOL span. Returns (result, is_error)."""
+# ---------------------------------------------------------------------------
+# Tools and agent loop
+# ---------------------------------------------------------------------------
+def run_tool(name: str, arguments: dict, scenario: str):
+    """Runs a tool. Returns (result_as_text, is_error)."""
     from tools import TOOLS
 
+    # LAB STEP 5: TOOL span, with the exception recorded when the tool fails
+    from opentelemetry.trace import Status, StatusCode
+
+    tracer = trace.get_tracer(__name__)
     with tracer.start_as_current_span(name, openinference_span_kind="tool") as span:
         span.set_tool(name=name, parameters=arguments)
         span.set_input(json.dumps(arguments))
         try:
-            result = TOOLS[name](**arguments, scenario=scenario)
-            span.set_output(json.dumps(result))
-            return json.dumps(result), False
-        except Exception as e:  # The trace records the exception and marks the span as an error.
-            from opentelemetry.trace import Status, StatusCode
-
+            result = json.dumps(TOOLS[name](**arguments, scenario=scenario))
+            span.set_output(result)
+            return result, False
+        except Exception as e:
             span.record_exception(e)
             span.set_status(Status(StatusCode.ERROR, str(e)))
             span.set_output(f"ERROR: {e}")
             return f"ERROR: {e}", True
 
 
-def run_agent(client, tracer, question: str, scenario: str, prompt_version: str, max_tokens: int = 600) -> str:
-    from openinference.instrumentation import using_attributes
-
+def agent_loop(client, question: str, scenario: str, system_prompt: str, max_tokens: int) -> str:
+    """The AGENT LOOP: call the model; if it asks for tools, run them and call it again."""
     from tools import TOOL_DEFINITIONS
 
     model = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
-    system_prompt = PROMPTS[prompt_version]
+    messages = [{"role": "user", "content": question}]
+    for _ in range(MAX_ITERATIONS):
+        resp = client.messages.create(
+            model=model, max_tokens=max_tokens, system=system_prompt, tools=TOOL_DEFINITIONS, messages=messages
+        )
+        if resp.stop_reason != "tool_use":
+            return "".join(b.text for b in resp.content if b.type == "text")
 
-    # session_id groups the conversation; metadata and tags help filter in Dynatrace.
+        messages.append({"role": "assistant", "content": resp.content})
+        results = []
+        for block in resp.content:
+            if block.type == "tool_use":
+                output, is_error = run_tool(block.name, block.input, scenario)
+                results.append({"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error})
+        messages.append({"role": "user", "content": results})
+    return "(no answer: too many iterations)"
+
+
+def run_agent(client, question: str, scenario: str, prompt_version: str, max_tokens: int = 600) -> str:
+    """One user request: input guardrail -> agent loop -> output guardrail."""
+    # LAB STEP 4: AGENT span (root of the trace) + session attributes
+    from openinference.instrumentation import using_attributes
+
+    tracer = trace.get_tracer(__name__)
     with using_attributes(
         session_id=str(uuid.uuid4()),
         user_id="demo-user",
         metadata={"scenario": scenario, "prompt_version": prompt_version},
         tags=[scenario],
     ):
-        # Root span: the whole user request (the "agent harness").
-        with tracer.start_as_current_span("financial_agent.user_request", openinference_span_kind="agent") as root:
-            root.set_input(question)
-            root.set_attribute("demo.scenario", scenario)
-            # Agent identity ONLY on this span (OTel GenAI convention for invoke_agent).
-            # Dynatrace labels as "agent" any span with gen_ai.agent.name, so it does not go on
-            # LLM or tool spans. gen_ai.provider.name is required on invoke_agent.
-            root.set_attribute("gen_ai.agent.name", "financial_agent")
-            root.set_attribute("gen_ai.provider.name", "anthropic")
+        with tracer.start_as_current_span("financial_agent.user_request", openinference_span_kind="agent") as span:
+            span.set_input(question)
+            # Agent identity ONLY on this span. gen_ai.provider.name is required on invoke_agent spans.
+            span.set_attribute("gen_ai.agent.name", "financial_agent")
+            span.set_attribute("gen_ai.provider.name", "anthropic")
+            span.set_attribute("demo.scenario", scenario)
 
-            if not input_guardrail(tracer, question):
-                answer = "I can only help with questions about stocks and markets."
-                root.set_output(answer)
-                return answer
-
-            messages = [{"role": "user", "content": question}]
-            answer = "(no answer)"
-
-            # The AGENT LOOP: call the model; if it asks for tools, run them and call it again.
-            for iteration in range(1, MAX_ITERATIONS + 1):
-                resp = client.messages.create(  # <- automatic LLM span (prompt, tokens, model)
-                    model=model,
-                    max_tokens=max_tokens,
-                    system=system_prompt,
-                    tools=TOOL_DEFINITIONS,
-                    messages=messages,
-                )
-
-                if resp.stop_reason != "tool_use":
-                    answer = "".join(b.text for b in resp.content if b.type == "text")
-                    root.set_attribute("demo.iterations", iteration)
-                    break
-
-                messages.append({"role": "assistant", "content": resp.content})
-                results = []
-                for block in resp.content:
-                    if block.type == "tool_use":
-                        output, is_error = run_tool(tracer, block.name, block.input, scenario)
-                        results.append(
-                            {"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error}
-                        )
-                messages.append({"role": "user", "content": results})
-
-            # Output guardrail: nothing reaches the client without passing compliance.
-            answer = output_guardrail(tracer, answer)
-
-            root.set_output(answer)
+            if not input_guardrail(question):
+                span.set_output(REFUSAL_ANSWER)
+                return REFUSAL_ANSWER
+            answer = agent_loop(client, question, scenario, PROMPTS[prompt_version], max_tokens)
+            answer = output_guardrail(answer)
+            span.set_output(answer)
             return answer
 
 
@@ -263,17 +263,19 @@ def main():
     parser.add_argument("--all", action="store_true", help="Run all scenarios")
     parser.add_argument("--question", help="Free-form question (ignores --scenario)")
     parser.add_argument("--prompt", choices=list(PROMPTS), default=None, help="System prompt version (A by default)")
-    parser.add_argument("--debug", action="store_true", help="Also print the spans to the console")
+    parser.add_argument("--debug", action="store_true", help="Also print the spans to the console (after step 3)")
     args = parser.parse_args()
 
-    # service.version reflects the prompt in use, to compare versions in Dynatrace.
     prompt_version = args.prompt or SCENARIOS.get(args.scenario, {}).get("prompt", "A")
+
+    # LAB STEP 3: initialize tracing. service.version reflects the prompt, to compare versions.
+    from telemetry import setup_tracing
+
     provider = setup_tracing(SERVICE_NAME, f"prompt-{prompt_version}", args.debug)
 
     import anthropic
 
     client = anthropic.Anthropic()  # Reads ANTHROPIC_API_KEY from the environment / .env
-    tracer = provider.get_tracer(__name__)
 
     if args.question:
         runs = [("free_form", {"question": args.question, "concept": "Free-form question"})]
@@ -288,10 +290,11 @@ def main():
             print(f"\n=== Scenario: {name} (prompt {prompt}) ===")
             print(f"Concept: {sc['concept']}")
             print(f"Question: {sc['question']}")
-            answer = run_agent(client, tracer, sc["question"], name, prompt, sc.get("max_tokens", 600))
+            answer = run_agent(client, sc["question"], name, prompt, sc.get("max_tokens", 600))
             print(f"Answer:\n{answer}")
     finally:
-        provider.shutdown()  # Flushes pending spans before exiting.
+        # LAB STEP 3: flush pending spans before exiting
+        provider.shutdown()
         print("\nSpans sent to the Collector. Check Dynatrace in 1-2 minutes.")
 
 

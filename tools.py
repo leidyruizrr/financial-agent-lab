@@ -95,9 +95,11 @@ def get_news(symbol: str, scenario: str) -> dict:
 def assess_suitability(client_id: str, symbol: str, scenario: str) -> dict:
     """Delegates to the risk agent via A2A (JSON-RPC 'message/send' over HTTP).
 
-    `requests` is instrumented (telemetry.py): it creates a CLIENT span and adds the
-    `traceparent` header, which is why the trace continues inside the other service.
+    Once `requests` is instrumented (telemetry.py, LAB STEP 7), it creates a CLIENT span and adds
+    the `traceparent` header, which is why the trace continues inside the other service.
+    No change is needed here for that.
     """
+    # LAB STEP 7: reuse the conversation's session ID as the A2A contextId
     from opentelemetry.context import get_value
 
     rpc_request = {
@@ -108,7 +110,7 @@ def assess_suitability(client_id: str, symbol: str, scenario: str) -> dict:
             "message": {
                 "role": "user",
                 "messageId": str(uuid.uuid4()),
-                # Same session in both agents: A2A contextId = session.id of the conversation.
+                # A2A contextId = session.id of the conversation (same session in both agents).
                 "contextId": get_value("session.id") or str(uuid.uuid4()),
                 "parts": [{"kind": "text", "text": f"Assess whether it is suitable for client {client_id} to buy {symbol}."}],
                 "metadata": {"scenario": scenario},

@@ -18,30 +18,32 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# LAB STEP 3: initialize tracing BEFORE creating the Claude client and the web app
 from telemetry import setup_tracing  # noqa: E402
 
-SERVICE_NAME = "risk-agent-demo"
-PORT = int(os.getenv("RISK_AGENT_PORT", "8001"))
-MAX_ITERATIONS = 5
-
-provider = setup_tracing(SERVICE_NAME, "v1")
-tracer = provider.get_tracer(__name__)
+setup_tracing("risk-agent", "v1")
 
 import anthropic  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
+
+# LAB STEP 7: tracer API, session attributes and HTTP server instrumentation
 from openinference.instrumentation import using_attributes  # noqa: E402
+from opentelemetry import trace  # noqa: E402
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor  # noqa: E402
 from opentelemetry.trace import Status, StatusCode  # noqa: E402
 
 from risk_tools import TOOL_DEFINITIONS, TOOLS  # noqa: E402
 
+PORT = int(os.getenv("RISK_AGENT_PORT", "8001"))
+MAX_ITERATIONS = 5
+
 client = anthropic.Anthropic()
 app = FastAPI(title="Risk and suitability agent")
 
-# Instruments the HTTP server: every incoming request creates a SERVER span and READS the
-# `traceparent` header, so this service continues the SAME trace as the advisor agent.
+# LAB STEP 7: every incoming request creates a SERVER span and READS the `traceparent` header,
+# so this service continues the SAME trace as the advisor agent.
 # exclude_spans removes the internal ASGI spans ("http receive/send") that only add noise.
-FastAPIInstrumentor.instrument_app(app, tracer_provider=provider, exclude_spans=["receive", "send"])
+FastAPIInstrumentor.instrument_app(app, exclude_spans=["receive", "send"])
 
 # The bank's investment policy: the agent's "knowledge" lives in its system prompt.
 SYSTEM_PROMPT = """You are a bank's risk and suitability agent.
@@ -81,14 +83,16 @@ AGENT_CARD = {
 
 
 def run_tool(name: str, arguments: dict, scenario: str):
-    """Runs a sub-agent tool inside its own TOOL span."""
+    """Runs a sub-agent tool. Returns (result_as_text, is_error)."""
+    # LAB STEP 7: TOOL span, with the exception recorded when the tool fails
+    tracer = trace.get_tracer(__name__)
     with tracer.start_as_current_span(name, openinference_span_kind="tool") as span:
         span.set_tool(name=name, parameters=arguments)
         span.set_input(json.dumps(arguments))
         try:
-            result = TOOLS[name](**arguments, scenario=scenario)
-            span.set_output(json.dumps(result))
-            return json.dumps(result), False
+            result = json.dumps(TOOLS[name](**arguments, scenario=scenario))
+            span.set_output(result)
+            return result, False
         except Exception as e:
             span.record_exception(e)
             span.set_status(Status(StatusCode.ERROR, str(e)))
@@ -96,36 +100,38 @@ def run_tool(name: str, arguments: dict, scenario: str):
             return f"ERROR: {e}", True
 
 
-def assess(request_text: str, scenario: str) -> str:
+def agent_loop(request_text: str, scenario: str) -> str:
     """The sub-agent's agent loop (same pattern as the advisor: LLM -> tools -> LLM)."""
     model = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    messages = [{"role": "user", "content": request_text}]
+    for _ in range(MAX_ITERATIONS):
+        resp = client.messages.create(
+            model=model, max_tokens=400, system=SYSTEM_PROMPT, tools=TOOL_DEFINITIONS, messages=messages
+        )
+        if resp.stop_reason != "tool_use":
+            return "".join(b.text for b in resp.content if b.type == "text")
+        messages.append({"role": "assistant", "content": resp.content})
+        results = []
+        for block in resp.content:
+            if block.type == "tool_use":
+                output, is_error = run_tool(block.name, block.input, scenario)
+                results.append({"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error})
+        messages.append({"role": "user", "content": results})
+    return "VERDICT: NOT ASSESSABLE\nREASON: the agent did not reach a conclusion."
+
+
+def assess(request_text: str, scenario: str) -> str:
+    """Runs the risk agent for one A2A request."""
+    # LAB STEP 7: AGENT span for the sub-agent
+    tracer = trace.get_tracer(__name__)
     with tracer.start_as_current_span("risk_agent.assess", openinference_span_kind="agent") as span:
         span.set_input(request_text)
         span.set_attribute("gen_ai.agent.name", "risk_agent")
         span.set_attribute("gen_ai.provider.name", "anthropic")
         span.set_attribute("demo.scenario", scenario)
-
-        messages = [{"role": "user", "content": request_text}]
-        answer = "VERDICT: NOT ASSESSABLE\nREASON: the agent did not reach a conclusion."
-        for _ in range(MAX_ITERATIONS):
-            resp = client.messages.create(
-                model=model, max_tokens=400, system=SYSTEM_PROMPT, tools=TOOL_DEFINITIONS, messages=messages
-            )
-            if resp.stop_reason != "tool_use":
-                answer = "".join(b.text for b in resp.content if b.type == "text")
-                break
-            messages.append({"role": "assistant", "content": resp.content})
-            results = []
-            for block in resp.content:
-                if block.type == "tool_use":
-                    output, is_error = run_tool(block.name, block.input, scenario)
-                    results.append(
-                        {"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error}
-                    )
-            messages.append({"role": "user", "content": results})
-
-        span.set_output(answer)
-        return answer
+        verdict = agent_loop(request_text, scenario)
+        span.set_output(verdict)
+        return verdict
 
 
 @app.get("/.well-known/agent-card.json")
@@ -145,7 +151,7 @@ def a2a(rpc_request: dict):
     context_id = message.get("contextId") or str(uuid.uuid4())
     scenario = (message.get("metadata") or {}).get("scenario", "normal")
 
-    # A2A contextId = the same conversation session as in the advisor agent.
+    # LAB STEP 7: the A2A contextId is the advisor's session ID, so both agents share the session
     with using_attributes(session_id=context_id, metadata={"scenario": scenario}, tags=[scenario]):
         verdict = assess(request_text, scenario)
 

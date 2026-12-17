@@ -1,7 +1,7 @@
-# Basado en la configuracion oficial de Dynatrace (Apache 2.0):
+# Based on the official Dynatrace configuration (Apache 2.0):
 # github.com/dynatrace-oss/dynatrace-ai-agent-instrumentation-examples/anthropic/openinference
-# Recibe los spans de la app en el puerto 4318, limpia atributos duplicados,
-# deriva metricas de tokens y latencia, y lo envia todo a Dynatrace.
+# Receives the apps' spans on port 4318, cleans up duplicate attributes,
+# derives token and latency metrics, and sends everything to Dynatrace.
 
 receivers:
   otlp:
@@ -114,8 +114,9 @@ connectors:
       # include_resource_attributes filter needed, same as span_metrics.
 
 exporters:
+  # Prints one line per received span in the Collector terminal (use "detailed" to see every attribute).
   debug:
-    verbosity: detailed
+    verbosity: normal
   otlp_http/dynatrace:
     endpoint: ${env:DT_ENDPOINT}/api/v2/otlp
     headers:

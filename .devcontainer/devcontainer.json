@@ -1,0 +1,37 @@
+{
+  "name": "AI Observability lab: financial advisor agents",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "forwardPorts": [8001],
+  "portsAttributes": {
+    "8001": { "label": "risk agent (A2A)", "onAutoForward": "silent" },
+    "4318": { "label": "OTel Collector (OTLP/HTTP)", "onAutoForward": "silent" }
+  },
+  "secrets": {
+    "ANTHROPIC_API_KEY": {
+      "description": "Claude API key used by both agents."
+    },
+    "DT_ENDPOINT": {
+      "description": "Dynatrace tenant URL without '.apps' and without '/api/v2/otlp', e.g. https://abc12345.sprint.dynatracelabs.com"
+    },
+    "DT_API_TOKEN": {
+      "description": "Dynatrace access token with the openTelemetryTrace.ingest and metrics.ingest scopes."
+    }
+  },
+  "containerEnv": {
+    "ANTHROPIC_MODEL": "claude-haiku-5-5",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318",
+    "RISK_AGENT_URL": "http://localhost:8001/a2a"
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python", "bierner.markdown-mermaid"],
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/local/bin/python"
+      }
+    },
+    "codespaces": {
+      "openFiles": ["LAB.md"]
+    }
+  }
+}
