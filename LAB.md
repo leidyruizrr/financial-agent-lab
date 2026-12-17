@@ -408,7 +408,7 @@ python app.py --scenario return_promise
 
 **Check in Dynatrace:**
 1. `out_of_scope`: the trace has only the agent span and the guardrail span. **No LLM span: 0 tokens, $0.** The guardrail saved money. Note that this trace does **not** show up in AI Observability's *AI traces*, because those are built from traces that contain LLM calls. Find it in **Distributed Tracing**.
-2. `return_promise`: this scenario uses **prompt C**, a badly written "sales" prompt. Open `guardrail.output_compliance`: it caught the words (`gen_ai.guardrail.output.words.matches`) and the client got the safe compliance message instead. Filter by `service.version = prompt-C` to see the bad release.
+2. `return_promise`: this scenario uses **prompt C**: the marketing team added a campaign slogan ("guaranteed gains, risk-free!") to the system prompt without a compliance review. Open `guardrail.output_compliance`: it caught the words (`gen_ai.guardrail.output.words.matches`) and the client got the safe compliance message instead. Filter by `service.version = prompt-C` to see the bad release.
 
 ---
 
